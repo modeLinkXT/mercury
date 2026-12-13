@@ -1,19 +1,14 @@
 **Mercury** is a client-side performance mod that makes the game run much faster on macOS, and gets shader packs working like they do on Windows.
 
-![Sodium vs Sodium + Mercury: 212 FPS vs 785 FPS on an Apple M3 Pro](https://raw.githubusercontent.com/pparanoiidd/mercury/main/docs/page/performance_f3.jpg)
-_Same settings, both using sodium._
+![Mercury on Apple M3 Pro: 448 FPS vs 228 FPS without shaders (2.0×), 139 FPS vs 84 FPS with Complementary shaders (1.7×)](https://raw.githubusercontent.com/pparanoiidd/mercury/main/docs/page/performance_hero.jpg)
 
 It works by swapping Apple's OpenGL 4.1 driver (from 2010, deprecated in 2018) for OpenGL 4.6 running on top of Metal, using [WineMetalGL](https://github.com/metalsharp/WineMetalGL). One .jar covers Fabric, NeoForge and Forge, all versions since 1.18.2.
 
 - Works alongside Sodium, Iris, Distant Horizons/Voxy and all other mods.
-- Turns on shader features that are normally off on macOS, like Complementary's coloured lighting, and fixes packs that crash Apple's driver, like Solas.
+- Turns on shader features that are normally off on macOS, like Complementary's coloured lighting, and fixes shaderpacks that crash Apple's driver, like Solas Shaders.
 - Safe in modpacks: it does nothing on other platforms, on servers, or when Minecraft is using Vulkan.
 
-## Shaders
-
 ![Complementary's coloured lighting, without and with Mercury](https://raw.githubusercontent.com/pparanoiidd/mercury/main/docs/page/shaders_colored_lighting.jpg)
-
-![Solas crashing on Apple's OpenGL, and running with Mercury](https://raw.githubusercontent.com/pparanoiidd/mercury/main/docs/page/shaders_solas.jpg)
 
 ## Installation
 
@@ -27,7 +22,7 @@ The same file works on every loader:
 
 You'll need an Apple Silicon Mac (M1 or newer) on macOS 15 or later, and Java 17 or later.
 
-To check it's working, press **F3** and look at the GPU Driver line on the right. It should say `4.6.0 WineMetalGL` instead of `4.1 Metal`.
+To check it's working, press **F3** and look at the GPU Driver line on the right. It should say `4.6 Mercury 0.4.0` instead of `4.1 Metal`.
 
 > **Modrinth Sandbox:** Mercury doesn't work inside the sandbox until they fix [modrinth/code#8556](https://github.com/modrinth/code/issues/8556).
 

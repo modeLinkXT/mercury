@@ -2,20 +2,15 @@
 
 **Mercury** is a client-side performance mod that makes the game run much faster on macOS, and gets shader packs working like they do on Windows.
 
-![Sodium vs Sodium + Mercury: 212 FPS vs 785 FPS on an Apple M3 Pro](docs/page/performance_f3.jpg)
-_Same settings, both using sodium._
+![Mercury on Apple M3 Pro: 448 FPS vs 228 FPS without shaders (2.0×), 139 FPS vs 84 FPS with Complementary shaders (1.7×)](docs/page/performance_hero.jpg)
 
 It works by swapping Apple's OpenGL 4.1 driver (from 2010, deprecated in 2018) for OpenGL 4.6 running on top of Metal, using [WineMetalGL](https://github.com/metalsharp/WineMetalGL). One .jar covers Fabric, NeoForge and Forge, all versions since 1.18.2.
 
 - Works alongside Sodium, Iris, Distant Horizons/Voxy and all other mods.
-- Turns on shader features that are normally off on macOS, like Complementary's coloured lighting, and fixes packs that crash Apple's driver, like Solas.
+- Turns on shader features that are normally off on macOS, like Complementary's coloured lighting, and fixes shaderpacks that crash Apple's driver, like Solas Shaders.
 - Safe in modpacks: it does nothing on other platforms, on servers, or when Minecraft is using Vulkan.
 
-## Shaders
-
 ![Complementary's coloured lighting, without and with Mercury](docs/page/shaders_colored_lighting.jpg)
-
-![Solas crashing on Apple's OpenGL, and running with Mercury](docs/page/shaders_solas.jpg)
 
 ## Installation
 
@@ -24,7 +19,7 @@ Install Mercury from [CurseForge](https://www.curseforge.com/minecraft/mc-mods/m
 1. Download the latest `.jar` from [CurseForge](https://www.curseforge.com/minecraft/mc-mods/mercury-mac) or [GitHub Releases](https://github.com/pparanoiidd/mercury/releases).
 2. Put it in your instance's `mods` folder and launch the game.
 
-To check it's working, press **F3** and look at the GPU Driver line on the right. It should say `4.6.0 WineMetalGL` instead of `4.1 Metal`.
+To check it's working, press **F3** and look at the GPU Driver line on the right. It should say `4.6 Mercury 0.4.0` instead of `4.1 Metal`.
 
 ### Requirements
 
