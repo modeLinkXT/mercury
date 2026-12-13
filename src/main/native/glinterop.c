@@ -1,18 +1,19 @@
 /*
- * Redirects OpenGL.framework symbol pointers in third-party native mod libraries
- * (such as Effekseer in AAA Particles) to WineMetalGL's libwmglhost.dylib stubs.
+ * Native OpenGL interop helper for Mercury on Apple Silicon macOS:
  *
- * Under WineMetalGL, no Apple CGLContextObj is current on the render thread, so
- * native dylibs directly linked against macOS OpenGL.framework crash with SIGSEGV
- * inside Apple's libGL.dylib. Modifying those dylibs on disk is not viable because
- * mods commonly verify SHA-1 checksums on startup and re-extract over modified files.
+ * 1. Redirects OpenGL.framework symbol pointers in third-party native mod libraries
+ *    (such as Effekseer in AAA Particles) to WineMetalGL's libwmglhost.dylib stubs.
+ *    Under WineMetalGL, no Apple CGLContextObj is current on the render thread, so
+ *    native dylibs directly linked against macOS OpenGL.framework crash with SIGSEGV
+ *    inside Apple's libGL.dylib. Modifying those dylibs on disk is not viable because
+ *    mods commonly verify SHA-1 checksums on startup and re-extract over modified files.
  *
- * Instead, this library registers a dyld image-load listener that inspects newly
- * loaded (and already loaded) non-system arm64 Mach-O images. When an image links
- * OpenGL.framework, any GOT / symbol-pointer slots resolved to Apple's libGL.dylib
- * _gl* exports (or lazy __la_symbol_ptr slots bound via LC_DYSYMTAB) are rewritten
- * in memory to point at libwmglhost.dylib's stubs.
+ * 2. When compiled with MERCURY_MOD_VERSION, intercepts wmgl_get_proc_address lookup
+ *    in WineMetalGL's GLFW/SDL3 glue so glGetString(GL_VERSION) reports
+ *    "<major>.<minor> Mercury <version>" (e.g. "4.6 Mercury 0.4.0") across
+ *    LWJGL, GLFW/SDL3 proc lookups, crash reports, and native mod libraries.
  */
+#include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <mach-o/nlist.h>
@@ -26,6 +27,16 @@
 
 #define APPLE_LIBGL_ID "/System/Library/Frameworks/OpenGL.framework/Versions/A/Libraries/libGL.dylib"
 #define MAX_PENDING_IMAGES 64
+#define GL_VERSION_ENUM 0x1F02u
+#define MAX_VERSION_CACHE 8
+
+typedef const unsigned char *(*gl_get_string_fn)(unsigned int);
+typedef void *(*wmgl_get_proc_address_fn)(const char *);
+
+struct version_cache_entry {
+    char prefix[32];
+    char formatted[96];
+};
 
 struct named_sym {
     const char *name;
@@ -59,6 +70,92 @@ static size_t remap_count;
 
 static struct pending_image pending[MAX_PENDING_IMAGES];
 static size_t pending_count;
+
+#if defined(MERCURY_MOD_VERSION)
+static pthread_mutex_t version_mutex = PTHREAD_MUTEX_INITIALIZER;
+static wmgl_get_proc_address_fn real_wmgl_get_proc_address;
+static gl_get_string_fn real_gl_get_string;
+static struct version_cache_entry version_cache[MAX_VERSION_CACHE];
+static size_t version_cache_count;
+
+static const unsigned char *mercury_glGetString(unsigned int name) {
+    gl_get_string_fn real_fn = __atomic_load_n(&real_gl_get_string, __ATOMIC_ACQUIRE);
+    if (!real_fn) return NULL;
+    const unsigned char *orig = real_fn(name);
+    if (name != GL_VERSION_ENUM || !orig) return orig;
+
+    const char *mod_ver = MERCURY_MOD_VERSION;
+    if (!mod_ver[0]) return orig;
+
+    const char *s = (const char *)orig;
+    size_t plen = 0;
+    int dots = 0;
+    while (s[plen] && s[plen] != ' ') {
+        char c = s[plen];
+        if (c == '.') {
+            if (++dots == 2) break; // Keep only <major>.<minor> (drop .<release>)
+        } else if (c < '0' || c > '9') {
+            return orig;
+        }
+        if (++plen >= sizeof(version_cache[0].prefix)) {
+            return orig;
+        }
+    }
+    if (plen < 3 || dots == 0 || s[0] == '.' || s[plen - 1] == '.') {
+        return orig;
+    }
+
+    pthread_mutex_lock(&version_mutex);
+    for (size_t i = 0; i < version_cache_count; i++) {
+        if (strlen(version_cache[i].prefix) == plen &&
+            memcmp(version_cache[i].prefix, s, plen) == 0) {
+            const unsigned char *res = (const unsigned char *)version_cache[i].formatted;
+            pthread_mutex_unlock(&version_mutex);
+            return res;
+        }
+    }
+    if (version_cache_count < MAX_VERSION_CACHE) {
+        struct version_cache_entry *e = &version_cache[version_cache_count];
+        memcpy(e->prefix, s, plen);
+        e->prefix[plen] = '\0';
+        int n = snprintf(e->formatted, sizeof(e->formatted), "%s Mercury %s", e->prefix, mod_ver);
+        if (n > 0 && (size_t)n < sizeof(e->formatted)) {
+            version_cache_count++;
+            const unsigned char *res = (const unsigned char *)e->formatted;
+            pthread_mutex_unlock(&version_mutex);
+            return res;
+        }
+    }
+    pthread_mutex_unlock(&version_mutex);
+    return orig;
+}
+
+static void *mercury_get_proc_address(const char *name) {
+    wmgl_get_proc_address_fn real_gpa =
+        __atomic_load_n(&real_wmgl_get_proc_address, __ATOMIC_ACQUIRE);
+    if (!real_gpa) return NULL;
+    void *proc = real_gpa(name);
+    if (proc && name && strcmp(name, "glGetString") == 0) {
+        if (proc != (void *)mercury_glGetString) {
+            __atomic_store_n(&real_gl_get_string, (gl_get_string_fn)proc, __ATOMIC_RELEASE);
+        }
+        return (void *)mercury_glGetString;
+    }
+    return proc;
+}
+
+static void *mercury_dlsym(void *handle, const char *symbol) {
+    void *sym = dlsym(handle, symbol);
+    if (sym && symbol && strcmp(symbol, "wmgl_get_proc_address") == 0) {
+        if (sym != (void *)mercury_get_proc_address) {
+            __atomic_store_n(&real_wmgl_get_proc_address,
+                             (wmgl_get_proc_address_fn)sym, __ATOMIC_RELEASE);
+        }
+        return (void *)mercury_get_proc_address;
+    }
+    return sym;
+}
+#endif
 
 static int cmp_named_sym(const void *a, const void *b) {
     return strcmp(((const struct named_sym *)a)->name, ((const struct named_sym *)b)->name);
@@ -167,9 +264,11 @@ static void ensure_remap_table_locked(void) {
     free(apple_syms);
 }
 
-static void inspect_dylib_commands(const struct mach_header_64 *mh, const char **out_id, int *out_gl_ordinal) {
+static void inspect_dylib_commands(const struct mach_header_64 *mh, const char **out_id,
+                                   int *out_gl_ordinal, int *out_links_wmglhost) {
     *out_id = NULL;
     *out_gl_ordinal = 0;
+    *out_links_wmglhost = 0;
     int ordinal = 0;
     const uint8_t *cmd_ptr = (const uint8_t *)(mh + 1);
     for (uint32_t i = 0; i < mh->ncmds; i++) {
@@ -185,6 +284,9 @@ static void inspect_dylib_commands(const struct mach_header_64 *mh, const char *
             const char *dep = (const char *)lc + dc->dylib.name.offset;
             if (*out_gl_ordinal == 0 && strstr(dep, "OpenGL.framework/") != NULL) {
                 *out_gl_ordinal = ordinal;
+            }
+            if (!*out_links_wmglhost && strstr(dep, "libwmglhost.dylib") != NULL) {
+                *out_links_wmglhost = 1;
             }
         }
         cmd_ptr += lc->cmdsize;
@@ -315,6 +417,80 @@ static void patch_image_locked(const struct mach_header_64 *mh, intptr_t slide,
     }
 }
 
+#if defined(MERCURY_MOD_VERSION)
+static int is_indirect_symbol_named(uint32_t slot_index, const struct section_64 *sec,
+                                    const struct symtab_command *symtab,
+                                    const struct dysymtab_command *dysymtab,
+                                    uintptr_t linkedit_base, const char *target_name) {
+    if (!symtab || !dysymtab || !linkedit_base) return 0;
+    uint64_t idx = (uint64_t)sec->reserved1 + slot_index;
+    if (idx >= dysymtab->nindirectsyms) return 0;
+
+    const uint32_t *indirect = (const uint32_t *)(linkedit_base + dysymtab->indirectsymoff);
+    uint32_t sym_idx = indirect[idx];
+    if ((sym_idx & (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS)) != 0 || sym_idx >= symtab->nsyms) {
+        return 0;
+    }
+
+    const struct nlist_64 *sym = &((const struct nlist_64 *)(linkedit_base + symtab->symoff))[sym_idx];
+    if (sym->n_un.n_strx >= symtab->strsize) return 0;
+
+    const char *sname = (const char *)(linkedit_base + symtab->stroff) + sym->n_un.n_strx;
+    return strcmp(sname, target_name) == 0;
+}
+
+static void patch_glue_dlsym(const struct mach_header_64 *mh, intptr_t slide) {
+    const struct symtab_command *symtab = NULL;
+    const struct dysymtab_command *dysymtab = NULL;
+    uintptr_t linkedit_base = 0;
+    find_symtab(mh, slide, &symtab, &dysymtab, &linkedit_base);
+
+    void *target_dlsym = (void *)dlsym;
+    vm_size_t page_sz = vm_page_size;
+
+    const uint8_t *cmd_ptr = (const uint8_t *)(mh + 1);
+    for (uint32_t i = 0; i < mh->ncmds; i++) {
+        const struct load_command *lc = (const struct load_command *)cmd_ptr;
+        if (lc->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
+            int is_dc = (strncmp(seg->segname, "__DATA_CONST", 16) == 0);
+            int is_d  = (strncmp(seg->segname, "__DATA", 16) == 0);
+            if (is_dc || is_d) {
+                const struct section_64 *secs = (const struct section_64 *)(seg + 1);
+                for (uint32_t s = 0; s < seg->nsects; s++) {
+                    const char *sn = secs[s].sectname;
+                    if (strncmp(sn, "__got", 16) != 0 &&
+                        strncmp(sn, "__la_symbol_ptr", 16) != 0 &&
+                        strncmp(sn, "__nl_symbol_ptr", 16) != 0) {
+                        continue;
+                    }
+                    void **slots = (void **)(uintptr_t)(secs[s].addr + slide);
+                    size_t nslots = (size_t)secs[s].size / sizeof(void *);
+                    int is_lazy = ((secs[s].flags & SECTION_TYPE) == S_LAZY_SYMBOL_POINTERS);
+                    for (size_t j = 0; j < nslots; j++) {
+                        int match = (slots[j] == target_dlsym) ||
+                                    (is_lazy && is_indirect_symbol_named((uint32_t)j, &secs[s],
+                                                                         symtab, dysymtab,
+                                                                         linkedit_base, "_dlsym"));
+                        if (!match) continue;
+
+                        uintptr_t page = ((uintptr_t)&slots[j]) & ~(uintptr_t)(page_sz - 1);
+                        if (is_dc && !make_page_writable(page, page_sz)) {
+                            continue;
+                        }
+                        slots[j] = (void *)mercury_dlsym;
+                        if (is_dc) {
+                            vm_protect(mach_task_self(), page, page_sz, FALSE, VM_PROT_READ);
+                        }
+                    }
+                }
+            }
+        }
+        cmd_ptr += lc->cmdsize;
+    }
+}
+#endif
+
 static void drain_pending_locked(void) {
     if (!wmglhost_mh || !apple_libgl_mh || pending_count == 0) return;
     ensure_remap_table_locked();
@@ -330,7 +506,8 @@ static void on_image_added(const struct mach_header *mh32, intptr_t slide) {
     const struct mach_header_64 *mh = (const struct mach_header_64 *)mh32;
     const char *id_name = NULL;
     int gl_ordinal = 0;
-    inspect_dylib_commands(mh, &id_name, &gl_ordinal);
+    int links_wmglhost = 0;
+    inspect_dylib_commands(mh, &id_name, &gl_ordinal, &links_wmglhost);
 
     // Discover Apple's libGL.dylib (which is arm64e in the dyld shared cache) and libwmglhost
     // BEFORE filtering out arm64e target images below.
@@ -361,6 +538,17 @@ static void on_image_added(const struct mach_header *mh32, intptr_t slide) {
 
     // Never rewrite PAC-authenticated pointers in arm64e target binaries.
     if ((mh32->cpusubtype & ~CPU_SUBTYPE_MASK) == CPU_SUBTYPE_ARM64E) return;
+
+#if defined(MERCURY_MOD_VERSION)
+    // Intercept wmgl_get_proc_address in WineMetalGL's GLFW/SDL3 glue before its constructor
+    // fills wmglhost_procs, so glGetString(GL_VERSION) reports Mercury's version string.
+    if (links_wmglhost) {
+        patch_glue_dlsym(mh, slide);
+    }
+#else
+    (void)links_wmglhost;
+#endif
+
     if (gl_ordinal == 0) return;
 
     pthread_mutex_lock(&interop_mutex);

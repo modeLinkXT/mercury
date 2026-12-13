@@ -198,6 +198,7 @@ fi
 
 echo "==> Building OpenGL.framework interop library"
 clang -dynamiclib -arch arm64 -mmacosx-version-min=15.0 -O2 -Wall -Wextra \
+    -DMERCURY_MOD_VERSION="\"$MOD_VERSION\"" \
     -o "$NATIVES_DIR/libmercury_glinterop.dylib" \
     "$SCRIPT_DIR/src/main/native/glinterop.c" \
     -install_name @loader_path/libmercury_glinterop.dylib \
