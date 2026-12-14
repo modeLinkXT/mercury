@@ -5,7 +5,7 @@
 # WMGL_REPO_DIR into ./build/.
 #
 # Environment overrides:
-#   MOD_VERSION        Mod base version (default: 0.3.0)
+#   MOD_VERSION        Mod base version (default: 0.4.0)
 #   VERSION            Full mod version string (default: <MOD_VERSION>+wmgl<WMGL_VERSION>)
 #   WMGL_REPO_DIR      WineMetalGL source checkout (default: $HOME/Documents/Dev/WineMetalGL)
 #   WMGL_DYLIB_DIR     Optional: skip building from source and package prebuilt dylibs from this dir
@@ -16,7 +16,7 @@
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-MOD_VERSION=${MOD_VERSION:-0.3.0}
+MOD_VERSION=${MOD_VERSION:-0.4.0}
 WMGL_REPO_DIR=${WMGL_REPO_DIR:-"$HOME/Documents/Dev/WineMetalGL"}
 PRISM_DIR="$HOME/Library/Application Support/PrismLauncher"
 MC_DIR="$HOME/Library/Application Support/minecraft"

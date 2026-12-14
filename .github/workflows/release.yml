@@ -9,12 +9,12 @@ on:
       wmgl_ref:
         description: 'WineMetalGL git tag or ref to build from'
         required: true
-        default: 'cf1bf54248028e39c1bf6c2d7732296d5321f8b5'
+        default: '615c8ee6f614595ddbe17f98fc73b01b840bfac4'
         type: string
       mod_version:
         description: 'Mercury base version (used for manual builds)'
         required: true
-        default: '0.3.0'
+        default: '0.4.0'
         type: string
 
 permissions:
@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  WMGL_DEFAULT_REF: cf1bf54248028e39c1bf6c2d7732296d5321f8b5
+  WMGL_DEFAULT_REF: 615c8ee6f614595ddbe17f98fc73b01b840bfac4
   LWJGL_GLFW_VERSION: 3.4.1
   LWJGL_GLFW_SHA256: 3a07ecaf898077ddc12bd77d1ab681f1ea368a0cb28e8ac6dd12596dfafb96ac
   LWJGL_SDL_VERSION: 3.4.3
