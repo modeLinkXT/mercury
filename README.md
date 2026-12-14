@@ -6,8 +6,8 @@
 
 It works by swapping Apple's OpenGL 4.1 driver (from 2010, deprecated in 2018) for OpenGL 4.6 running on top of Metal, using [WineMetalGL](https://github.com/metalsharp/WineMetalGL). One .jar covers Fabric, NeoForge and Forge, all versions since 1.18.2.
 
-- Works alongside Sodium, Iris, Distant Horizons/Voxy and all other mods.
-- Turns on shader features that are normally off on macOS, like Complementary's coloured lighting, and fixes shaderpacks that crash Apple's driver, like Solas Shaders.
+- Works with Sodium, Iris, Distant Horizons, Voxy and essentially all other mods.
+- Unlocks shader features macOS normally lacks, like Complementary's coloured lighting, and fixes packs that crash Apple's driver, like Solas Shaders.
 - Safe in modpacks: it does nothing on other platforms, on servers, or when Minecraft is using Vulkan.
 
 ![Complementary's coloured lighting, without and with Mercury](docs/page/shaders_colored_lighting.jpg)
@@ -41,7 +41,7 @@ If F3 still shows `4.1 Metal`, search `logs/latest.log` for `[Mercury]`:
 | Log message                                             | Fix                                                                                                |
 | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `Current Java runtime blocked loading native libraries` | Switch the instance's Java to Mojang's runtime or Azul Zulu.                                       |
-| `Existing org.lwjgl.*.libname JVM arguments detected`   | Remove any `-Dorg.lwjgl.*.libname` flags from your JVM arguments.                                  |
+| `Existing LWJGL library override detected`              | Remove any `-Dorg.lwjgl.*.libname` flags or conflicting renderer mods.                             |
 | `Minecraft will render with Vulkan`                     | On 26.2+, set **Graphics API** to **Prefer OpenGL** and restart (Vulkan is the default from 26.4). |
 | `Forge's early window already initialized Apple OpenGL` | Update Forge to 47.4.12+, or set `earlyWindowControl = false` in `config/fml.toml`.                |
 

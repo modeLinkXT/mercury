@@ -4,8 +4,8 @@
 
 It works by swapping Apple's OpenGL 4.1 driver (from 2010, deprecated in 2018) for OpenGL 4.6 running on top of Metal, using [WineMetalGL](https://github.com/metalsharp/WineMetalGL). One .jar covers Fabric, NeoForge and Forge, all versions since 1.18.2.
 
-- Works alongside Sodium, Iris, Distant Horizons/Voxy and all other mods.
-- Turns on shader features that are normally off on macOS, like Complementary's coloured lighting, and fixes shaderpacks that crash Apple's driver, like Solas Shaders.
+- Works with Sodium, Iris, Distant Horizons, Voxy and essentially all other mods.
+- Unlocks shader features macOS normally lacks, like Complementary's coloured lighting, and fixes packs that crash Apple's driver, like Solas Shaders.
 - Safe in modpacks: it does nothing on other platforms, on servers, or when Minecraft is using Vulkan.
 
 ![Complementary's coloured lighting, without and with Mercury](https://raw.githubusercontent.com/pparanoiidd/mercury/main/docs/page/shaders_colored_lighting.jpg)
@@ -31,11 +31,14 @@ To check it's working, press **F3** and look at the GPU Driver line on the right
 **Is it safe to put in a modpack?**
 Yes. Mercury only switches on for Apple Silicon Macs. On Windows, Linux, Intel Macs, servers, or when Minecraft is set to Vulkan, it does nothing.
 
+**Does it work with my other mods?**
+Yes, basically all of them. The only exception is mods that swap out the graphics backend (e.g. GLA, VulkanMod or Metallum).
+
 **F3 still says `4.1 Metal`?**
 Search `logs/latest.log` for `[Mercury]`. It logs the reason it didn't start, which is usually one of these:
 
 - **Your Java runtime blocked native libraries.** Switch the instance to Mojang's Java or Azul Zulu.
-- **You have custom `-Dorg.lwjgl.*.libname` JVM arguments.** Remove them.
+- **Another mod or JVM flag is overriding LWJGL.** Remove any `-Dorg.lwjgl.*.libname` flags or conflicting renderer mods.
 - **Minecraft 26.2+ is using Vulkan.** Set Graphics API to Prefer OpenGL and restart. Vulkan is the default from 26.4.
 - **Forge 1.20.1 is older than 47.4.12.** Update Forge, or set `earlyWindowControl = false` in `config/fml.toml`.
 
