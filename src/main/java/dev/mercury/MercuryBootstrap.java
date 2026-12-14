@@ -98,8 +98,22 @@ public final class MercuryBootstrap {
             return;
         }
 
-        if (hasManualLwjglOverride()) {
-            log("Existing org.lwjgl.*.libname JVM arguments detected; skipping automatic setup.");
+        if (isVulkanModPresent()) {
+            warn("VulkanMod detected; Mercury replaces OpenGL and cannot run alongside VulkanMod."
+                + " Skipping Mercury — remove VulkanMod to use Mercury.");
+            return;
+        }
+
+        if (isGlaPresent()) {
+            warn("GLA detected; Mercury and GLA both replace macOS OpenGL and cannot run together."
+                + " Skipping Mercury — remove GLA to use Mercury.");
+            return;
+        }
+
+        String existingOverrides = existingLwjglOverrides();
+        if (existingOverrides != null) {
+            log("Existing LWJGL library override detected (" + existingOverrides
+                + "); skipping automatic setup.");
             return;
         }
 
@@ -153,6 +167,10 @@ public final class MercuryBootstrap {
 
         String backendDesc = useSdl3 ? "SDL3" : "GLFW";
         log("Enabled OpenGL 4.6 over Metal via WineMetalGL (" + loaderName + ", " + backendDesc + ") from " + cacheDir);
+
+        if (hasClasspathResource("dev/rdh/slipstream/GlPresenter.class")) {
+            log("Slipstream detected; its OpenGL presentation bypass is not needed with Mercury and will fall back automatically.");
+        }
     }
 
     private static final String OPTIONS_KEY = "preferredGraphicsBackend:";
@@ -336,10 +354,57 @@ public final class MercuryBootstrap {
         }
     }
 
-    private static boolean hasManualLwjglOverride() {
-        return isNonBlank(System.getProperty(PROP_OPENGL))
-            || isNonBlank(System.getProperty(PROP_GLFW))
-            || isNonBlank(System.getProperty(PROP_SDL));
+    private static boolean isVulkanModPresent() {
+        return hasClasspathResource("net/vulkanmod/vulkan/Vulkan.class")
+            || hasClasspathResource("net/vulkanmod/Initializer.class")
+            || hasModulePackage("net.vulkanmod.vulkan")
+            || hasModulePackage("net.vulkanmod");
+    }
+
+    private static boolean isGlaPresent() {
+        return hasClasspathResource("dev/rdh/gla/GlaLoader.class")
+            || hasModulePackage("dev.rdh.gla")
+            || isGlaLibrary(System.getProperty(PROP_OPENGL));
+    }
+
+    private static boolean hasModulePackage(String packageName) {
+        ModuleLayer layer = MercuryBootstrap.class.getModule().getLayer();
+        if (layer == null) {
+            return false;
+        }
+        for (Module module : layer.modules()) {
+            if (module.getPackages().contains(packageName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isGlaLibrary(String value) {
+        if (!isNonBlank(value)) {
+            return false;
+        }
+        String trimmed = value.trim();
+        int slash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+        String fileName = (slash >= 0 ? trimmed.substring(slash + 1) : trimmed).toLowerCase(Locale.ROOT);
+        return fileName.startsWith("libgla")
+            && fileName.endsWith(".dylib")
+            && fileName.length() > 6
+            && !Character.isLetter(fileName.charAt(6));
+    }
+
+    private static String existingLwjglOverrides() {
+        StringBuilder overrides = new StringBuilder();
+        for (String property : new String[]{PROP_OPENGL, PROP_GLFW, PROP_SDL}) {
+            String value = System.getProperty(property);
+            if (isNonBlank(value)) {
+                if (overrides.length() > 0) {
+                    overrides.append(", ");
+                }
+                overrides.append(property).append('=').append(value.trim());
+            }
+        }
+        return overrides.length() > 0 ? overrides.toString() : null;
     }
 
     private static boolean isNonBlank(String value) {

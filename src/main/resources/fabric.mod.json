@@ -21,6 +21,10 @@
     "fabricloader": ">=0.14.0",
     "java": ">=17"
   },
+  "breaks": {
+    "gla": "*",
+    "vulkanmod": "*"
+  },
   "custom": {
     "modmenu": {
       "links": {
