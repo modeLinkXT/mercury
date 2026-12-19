@@ -50,11 +50,11 @@ Still stuck? [Open an issue](https://github.com/pparanoiidd/mercury/issues) with
 <details>
 <summary>Environment variables</summary>
 
-| Variable                | Effect                                                         |
-| ----------------------- | -------------------------------------------------------------- |
-| `MERCURY_DISABLE=1`     | Disable Mercury without removing it.                           |
-| `MERCURY_KEEP_MAC_OS=1` | Report `MC_OS_MAC` to shader packs instead of `MC_OS_WINDOWS`. |
-| `WMGLHOST_CORE=<path>`  | Use a different `libwinemetalgl.dylib` (for testing).          |
+| Variable                | Effect                                                                                                        |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `MERCURY_DISABLE=1`     | Disable Mercury without removing it.                                                                          |
+| `MERCURY_KEEP_MAC_OS=1` | Keep macOS OS reporting for shader packs (`MC_OS_MAC`) and Distant Horizons instead of overriding to Windows. |
+| `WMGLHOST_CORE=<path>`  | Use a different `libwinemetalgl.dylib` (for testing).                                                         |
 
 </details>
 

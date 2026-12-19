@@ -6,6 +6,9 @@
   "plugin": "${mixin_package}.MercuryMixinPlugin",
   "client": [
     "IrisStandardMacrosMixin",
-    "LegacyIrisStandardMacrosMixin"
+    "LegacyIrisStandardMacrosMixin",
+    "DhGenericObjectRendererMixin",
+    "LegacyDhGenericObjectRendererMixin",
+    "RenderPearlGlCommandEncoderMixin"
   ]
 }
