@@ -22,7 +22,7 @@ The same file works on every loader:
 
 You'll need an Apple Silicon Mac (M1 or newer) on macOS 15 or later, and Java 17 or later.
 
-To check it's working, press **F3** and look at the GPU Driver line on the right. It should say `4.6 Mercury 0.4.0` instead of `4.1 Metal`.
+To check it's working, press **F3** and look at the GPU Driver line on the right. It should say `4.6 Mercury 0.4.1` instead of `4.1 Metal`.
 
 > **Modrinth Sandbox:** Mercury doesn't work inside the sandbox until they fix [modrinth/code#8556](https://github.com/modrinth/code/issues/8556).
 

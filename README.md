@@ -19,7 +19,7 @@ Install Mercury from [CurseForge](https://www.curseforge.com/minecraft/mc-mods/m
 1. Download the latest `.jar` from [CurseForge](https://www.curseforge.com/minecraft/mc-mods/mercury-mac) or [GitHub Releases](https://github.com/pparanoiidd/mercury/releases).
 2. Put it in your instance's `mods` folder and launch the game.
 
-To check it's working, press **F3** and look at the GPU Driver line on the right. It should say `4.6 Mercury 0.4.0` instead of `4.1 Metal`.
+To check it's working, press **F3** and look at the GPU Driver line on the right. It should say `4.6 Mercury 0.4.1` instead of `4.1 Metal`.
 
 ### Requirements
 
@@ -86,7 +86,7 @@ This builds Mercury and WineMetalGL's arm64 core, and writes `build/mercury-<ver
 
 </details>
 
-Official releases are built by [GitHub Actions](.github/workflows/release.yml) on a clean `macos-15` runner, from pinned WineMetalGL commits and SHA-256-verified dependencies.
+Official releases are built by [GitHub Actions](.github/workflows/release.yml) on a clean `macos-26` runner, from pinned WineMetalGL commits and SHA-256-verified dependencies.
 
 ## Credits & license
 
