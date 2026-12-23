@@ -1,0 +1,261 @@
+name: Mac smoke test
+
+# Packages this branch with the natives of the official release, then checks on GitHub's virtual
+# Macs that Mercury loads, draws, survives a damaged cache and starts Minecraft 1.20.1 with Forge.
+# Their GPU is a virtual one, so this says nothing about frame rates.
+
+on:
+  push:
+    branches:
+      - fix/native-cache-hardening
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OFFICIAL_VERSION: 0.4.1
+  OFFICIAL_SHA256: e6130c044190aa08ede3dc62de02549a64dfe693e4d8679891b5d5371e8f5793
+  FABRIC_LOADER_VERSION: 0.20.1
+  FABRIC_LOADER_SHA256: d0c5a082e07410aaff9de7ab196aa6b4236002870f9ba3ad5c1260fcce5110ad
+  FORGE_VERSION: 1.20.1-47.4.29
+  PORTABLEMC_VERSION: 4.4.1
+
+jobs:
+  smoke:
+    name: Smoke test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out Mercury
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version: '17'
+
+      - name: Fetch and verify pinned files
+        run: |
+          set -euo pipefail
+          mkdir -p _deps/lwjgl _deps/official results
+          curl -fsSL -o _deps/official.jar \
+            "https://github.com/pparanoiidd/mercury/releases/download/v${OFFICIAL_VERSION}/mercury-${OFFICIAL_VERSION}.jar"
+          curl -fsSL -o _deps/fabric-loader.jar \
+            "https://maven.fabricmc.net/net/fabricmc/fabric-loader/${FABRIC_LOADER_VERSION}/fabric-loader-${FABRIC_LOADER_VERSION}.jar"
+          # LWJGL 3.3.1 is what Minecraft 1.20.1 uses.
+          for module in lwjgl lwjgl-glfw lwjgl-opengl; do
+            for suffix in "" -natives-macos-arm64; do
+              curl -fsSL -o "_deps/lwjgl/$module-3.3.1$suffix.jar" \
+                "https://libraries.minecraft.net/org/lwjgl/$module/3.3.1/$module-3.3.1$suffix.jar"
+            done
+          done
+          cat <<SUMS | shasum -a 256 -c -
+          ${OFFICIAL_SHA256}  _deps/official.jar
+          ${FABRIC_LOADER_SHA256}  _deps/fabric-loader.jar
+          cf83f90e32fb973ff5edfca4ef35f55ca51bb70a579b6a1f290744f552e8e484  _deps/lwjgl/lwjgl-3.3.1.jar
+          7197e89ab80a2a2183b4ee925ccb44e572f0cb757a92776adf8265269200a36a  _deps/lwjgl/lwjgl-3.3.1-natives-macos-arm64.jar
+          08bbc34eb752f863e37f83ab1c7b0c22f7cb26d0f8fb0a4a4a8c6028ac45b385  _deps/lwjgl/lwjgl-glfw-3.3.1.jar
+          9c795578748d58f42d5d472ed80d2e96993bd4fb1ffc0058ceda2c631ef3989a  _deps/lwjgl/lwjgl-glfw-3.3.1-natives-macos-arm64.jar
+          e436d2144f3a36fff772fd64233316809b795f390defd4d55660fc686e7c2834  _deps/lwjgl/lwjgl-opengl-3.3.1.jar
+          dbd110044eae8adbca8e3c7a730529a351559e74cea887bb3cd6ef0dc016f295  _deps/lwjgl/lwjgl-opengl-3.3.1-natives-macos-arm64.jar
+          SUMS
+          unzip -q _deps/official.jar -d _deps/official
+
+      - name: Build the JAR from this branch
+        id: build
+        run: |
+          set -euo pipefail
+          export VERSION="${OFFICIAL_VERSION}-smoke"
+          export FABRIC_LOADER_JAR="$PWD/_deps/fabric-loader.jar"
+          export WMGL_DYLIB_DIR="$PWD/_deps/official/natives/macos-arm64"
+          export WMGL_REPO_DIR="$PWD/_deps/official/META-INF/licenses/winemetalgl"
+          sh ./build.sh
+          cp "build/mercury-$VERSION.jar" _deps/mercury.jar
+          mkdir -p _deps/smoke
+          javac --release 17 -encoding UTF-8 -cp "_deps/mercury.jar:_deps/lwjgl/*" -d _deps/smoke tests/smoke/GlSmoke.java
+          cat > _deps/gl.sh <<'RUN'
+          #!/bin/bash
+          # gl.sh <mercury jar> <mercury|apple>: runs the OpenGL test and returns its exit code.
+          exec java -XstartOnFirstThread -cp "_deps/smoke:$1:_deps/lwjgl/*" GlSmoke "$2" 2>&1
+          RUN
+          chmod +x _deps/gl.sh
+          sw_vers
+          sysctl -n machdep.cpu.brand_string hw.memsize
+
+      - name: "OpenGL: Apple (for comparison)"
+        id: apple
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          MERCURY_DISABLE=1 _deps/gl.sh _deps/mercury.jar apple | tee results/gl-apple.txt
+
+      - name: "OpenGL: Mercury"
+        id: mercury
+        run: |
+          set -o pipefail
+          _deps/gl.sh _deps/mercury.jar mercury | tee results/gl-mercury.txt
+
+      - name: "Fix: a damaged cached library is replaced"
+        id: damaged
+        if: ${{ !cancelled() && steps.mercury.outcome == 'success' }}
+        run: |
+          set +e  # GitHub runs bash with -e, but failures are results to compare here.
+          damage() {
+            for core in ~/Library/Caches/Mercury/*/libwinemetalgl.dylib; do
+              rm "$core" && printf 'damaged' > "$core"
+            done
+          }
+          # The official JAR first, for comparison only: its result does not fail the job.
+          _deps/gl.sh _deps/official.jar mercury > results/gl-official.txt
+          echo "official, intact cache: exit $?" | tee results/damaged-cache.txt
+          damage
+          _deps/gl.sh _deps/official.jar mercury > results/gl-official-damaged.txt
+          echo "official, damaged cache: exit $?" | tee -a results/damaged-cache.txt
+          tail -n 5 results/gl-official-damaged.txt
+          damage
+          _deps/gl.sh _deps/mercury.jar mercury > results/gl-mercury-damaged.txt
+          code=$?
+          cat results/gl-mercury-damaged.txt
+          echo "this branch, damaged cache: exit $code" | tee -a results/damaged-cache.txt
+          exit $code
+
+      - name: "Fix: a missing WMGLHOST_CORE does not abort"
+        id: missing
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set +e
+          WMGLHOST_CORE=/nonexistent/libwinemetalgl.dylib _deps/gl.sh _deps/mercury.jar apple > results/gl-missing-core.txt
+          code=$?
+          cat results/gl-missing-core.txt
+          echo "exit $code"
+          grep -q 'WMGLHOST_CORE points to a missing file' results/gl-missing-core.txt || exit 1
+          # Exit codes above 128 mean a signal, such as 134 for abort(). Apple's OpenGL may not work here at all.
+          [ "$code" -lt 128 ] && { [ "$code" -eq 0 ] || [ "${{ steps.apple.outcome }}" != success ]; }
+
+      - name: Install Minecraft and Forge
+        id: install
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          python3 -m venv _deps/venv
+          _deps/venv/bin/pip install -q "portablemc==${PORTABLEMC_VERSION}"
+          mkdir -p _game/mods
+          _deps/venv/bin/portablemc --main-dir "$PWD/_mc" --work-dir "$PWD/_game" --timeout 60 \
+            start --dry "forge:${FORGE_VERSION}"
+          cp _deps/mercury.jar _game/mods/mercury.jar
+          printf '%s\n' version:3465 onboardAccessibility:false pauseOnLostFocus:false \
+            skipMultiplayerWarning:true tutorialStep:none narrator:0 > _game/options.txt
+
+      - name: Start Minecraft with Forge twice
+        id: game
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          set +e
+          # The second start loads the pipeline cache that the first one saved (WineMetalGL#183).
+          game_pid() { pgrep -f 'BootstrapLauncher' | head -n 1; }
+          result=0
+          for run in 1 2; do
+            echo "::group::Start $run"
+            rm -f _game/logs/latest.log
+            _deps/venv/bin/portablemc --main-dir "$PWD/_mc" --work-dir "$PWD/_game" --output human \
+              start -u MercuryTest --resolution 1280x720 "--jvm-args=-Xmx3G" "forge:${FORGE_VERSION}" \
+              > "results/game-$run-console.txt" 2>&1 &
+            launcher=$!
+
+            loaded=no
+            for _ in $(seq 1 96); do
+              sleep 5
+              if grep -q 'Sound engine started' _game/logs/latest.log 2>/dev/null; then loaded=yes; break; fi
+              kill -0 "$launcher" 2>/dev/null || break
+            done
+            # Let the loading overlay fade and the menu draw for a while.
+            [ "$loaded" = yes ] && sleep 45
+
+            pid=$(game_pid)
+            screencapture -x "results/game-$run-${{ matrix.os }}.png" || echo "screenshot failed"
+            if [ -n "$pid" ]; then
+              footprint "$pid" 2>/dev/null | grep -iE 'footprint' | head -n 3 | tee "results/game-$run-memory.txt"
+              echo "RSS: $(( $(ps -o rss= -p "$pid") / 1024 )) MB" | tee -a "results/game-$run-memory.txt"
+            fi
+            cp _game/logs/latest.log "results/game-$run-latest.log" 2>/dev/null
+            grep -hE '\[Mercury\]|GL version|OpenGL|Backend library|Sound engine started|/(ERROR|FATAL)\]' \
+              "results/game-$run-console.txt" "results/game-$run-latest.log" | sort -u | cut -c1-300 | head -n 60
+
+            if [ "$loaded" = yes ] && [ -n "$pid" ]; then
+              echo "PASS start $run: loaded and still running" | tee -a results/game.txt
+            else
+              echo "FAIL start $run: loaded=$loaded pid=${pid:-none}" | tee -a results/game.txt
+              tail -n 60 "results/game-$run-console.txt"
+              result=1
+            fi
+            if ! grep -qE 'enabled OpenGL 4.6 over Metal' "results/game-$run-console.txt" "results/game-$run-latest.log"; then
+              echo "FAIL start $run: Mercury did not turn on" | tee -a results/game.txt
+              result=1
+            fi
+
+            # Ask the game to quit, so it saves its caches as it would for a player.
+            [ -n "$pid" ] && kill "$pid" 2>/dev/null
+            for _ in $(seq 1 20); do kill -0 "$launcher" 2>/dev/null || break; sleep 1; done
+            pid=$(game_pid); [ -n "$pid" ] && kill -9 "$pid"
+            wait "$launcher" 2>/dev/null
+            echo "::endgroup::"
+          done
+          cp -R _game/crash-reports results/ 2>/dev/null
+          du -sh ~/Library/Caches/Mercury ~/Library/Caches/WineMetalGL 2>/dev/null | tee results/cache-size.txt
+          exit $result
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          cp -R ~/Library/Logs/WineMetalGL results/winemetalgl-logs 2>/dev/null
+          find ~/Library/Logs/DiagnosticReports -name '*.ips' -exec cp {} results/ \; 2>/dev/null
+          {
+            echo "## ${{ matrix.os }}"
+            echo
+            echo "| Check | Result |"
+            echo "| --- | --- |"
+            echo "| Build | ${{ steps.build.outcome }} |"
+            echo "| Apple OpenGL (comparison) | ${{ steps.apple.outcome }} |"
+            echo "| Mercury draws | ${{ steps.mercury.outcome }} |"
+            echo "| Damaged cache is repaired | ${{ steps.damaged.outcome }} |"
+            echo "| Missing WMGLHOST_CORE | ${{ steps.missing.outcome }} |"
+            echo "| Minecraft 1.20.1 with Forge, two starts | ${{ steps.game.outcome }} |"
+            for file in gl-apple gl-mercury damaged-cache game game-1-memory game-2-memory cache-size; do
+              [ -f "results/$file.txt" ] || continue
+              printf '\n**%s**\n\n```\n' "$file"
+              tail -n 25 "results/$file.txt"
+              printf '```\n'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the first screenshot
+        if: ${{ !cancelled() && steps.game.outcome != 'skipped' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          path: results/game-1-${{ matrix.os }}.png
+          archive: false
+
+      - name: Upload logs and screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-${{ matrix.os }}
+          path: results/
+          retention-days: 14
