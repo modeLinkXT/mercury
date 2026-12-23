@@ -4,6 +4,8 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
+import java.lang.reflect.InvocationTargetException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -11,6 +13,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -34,6 +37,7 @@ public final class MercuryBootstrap {
 
     private static final String RESOURCE_BASE = "natives/macos-arm64/";
     private static final String FINGERPRINT_RESOURCE = RESOURCE_BASE + "fingerprint.txt";
+    private static final String VERSION_RESOURCE = RESOURCE_BASE + "version.txt";
 
     private static final String LIB_CORE = "libwinemetalgl.dylib";
     private static final String LIB_HOST = "libwmglhost.dylib";
@@ -50,7 +54,8 @@ public final class MercuryBootstrap {
     private static final Set<PosixFilePermission> EXECUTABLE_PERMS =
         PosixFilePermissions.fromString("rwxr-xr-x");
 
-    private static final long PRUNE_GRACE_SECONDS = 60L;
+    // A running instance may load its libraries long after staging them, so keep other versions for a while.
+    private static final Duration PRUNE_GRACE = Duration.ofDays(1);
     private static final Pattern MANAGED_CACHE_DIR_PATTERN =
         Pattern.compile("^(?:[0-9a-f]{16}|dev)(?:-custom-[0-9a-f]{12})?$");
 
@@ -129,11 +134,18 @@ public final class MercuryBootstrap {
             return;
         }
 
+        // WineMetalGL aborts the game if this path cannot be loaded, so check it while a fallback is still possible.
+        String coreOverride = System.getenv("WMGLHOST_CORE");
+        if (isNonBlank(coreOverride) && !Files.isRegularFile(Path.of(coreOverride))) {
+            warn("WMGLHOST_CORE points to a missing file (" + coreOverride + "); using Apple OpenGL. Unset it to enable Mercury.");
+            return;
+        }
+
         Path cacheDir;
         try {
             cacheDir = stageLibraries(useGlfw, useSdl3, fallbackCacheDir);
         } catch (IOException e) {
-            warn("Failed to stage native libraries, falling back to Apple OpenGL: " + e.getMessage());
+            warn("Failed to stage native libraries, falling back to Apple OpenGL: " + e);
             return;
         }
 
@@ -150,23 +162,35 @@ public final class MercuryBootstrap {
             return;
         }
 
+        try {
+            applyLwjglLibrary(PROP_OPENGL, "OPENGL_LIBRARY_NAME", hostLib.toString());
+            if (useGlfw) {
+                applyLwjglLibrary(PROP_GLFW, "GLFW_LIBRARY_NAME", cacheDir.resolve(LIB_GLFW).toAbsolutePath().toString());
+            }
+            if (useSdl3) {
+                applyLwjglLibrary(PROP_SDL, "SDL_LIBRARY_NAME", cacheDir.resolve(LIB_SDL3).toAbsolutePath().toString());
+            }
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException e) {
+            // OpenGL and the windowing library must come from the same place, so undo both.
+            resetLwjglLibrary(PROP_OPENGL, "OPENGL_LIBRARY_NAME");
+            resetLwjglLibrary(PROP_GLFW, "GLFW_LIBRARY_NAME");
+            resetLwjglLibrary(PROP_SDL, "SDL_LIBRARY_NAME");
+            Throwable cause = e instanceof InvocationTargetException && e.getCause() != null ? e.getCause() : e;
+            warn("Could not configure LWJGL, falling back to Apple OpenGL: " + cause);
+            return;
+        }
+
         // Redirect OpenGL.framework GOT entries in native mod dylibs (e.g. Effekseer) to libwmglhost.
+        // Loaded only once LWJGL is configured, so a fallback to Apple OpenGL leaves those mods alone.
         try {
             System.load(cacheDir.resolve(LIB_INTEROP).toAbsolutePath().toString());
         } catch (UnsatisfiedLinkError e) {
             warn("Could not load OpenGL.framework interop helper: " + e.getMessage());
         }
 
-        applyLwjglLibrary(PROP_OPENGL, "OPENGL_LIBRARY_NAME", hostLib.toString());
-        if (useGlfw) {
-            applyLwjglLibrary(PROP_GLFW, "GLFW_LIBRARY_NAME", cacheDir.resolve(LIB_GLFW).toAbsolutePath().toString());
-        }
-        if (useSdl3) {
-            applyLwjglLibrary(PROP_SDL, "SDL_LIBRARY_NAME", cacheDir.resolve(LIB_SDL3).toAbsolutePath().toString());
-        }
-
         String backendDesc = useSdl3 ? "SDL3" : "GLFW";
-        log("Enabled OpenGL 4.6 over Metal via WineMetalGL (" + loaderName + ", " + backendDesc + ") from " + cacheDir);
+        String version = readResourceLine(VERSION_RESOURCE);
+        log("Mercury " + (version != null ? version : "dev") + " enabled OpenGL 4.6 over Metal via WineMetalGL (" + loaderName + ", " + backendDesc + ") from " + cacheDir);
 
         if (hasClasspathResource("dev/rdh/slipstream/GlPresenter.class")) {
             log("Slipstream detected; its OpenGL presentation bypass is not needed with Mercury and will fall back automatically.");
@@ -284,21 +308,35 @@ public final class MercuryBootstrap {
         return false;
     }
 
-    private static void applyLwjglLibrary(String propertyName, String configFieldName, String libraryPath) {
+    private static void applyLwjglLibrary(String propertyName, String configFieldName, String libraryPath)
+        throws ReflectiveOperationException {
         System.setProperty(propertyName, libraryPath);
+        setLwjglConfiguration(configFieldName, libraryPath);
+    }
+
+    private static void resetLwjglLibrary(String propertyName, String configFieldName) {
+        System.clearProperty(propertyName);
+        try {
+            setLwjglConfiguration(configFieldName, null);
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
+            // Best effort: the option could not be set in the first place.
+        }
+    }
+
+    private static void setLwjglConfiguration(String configFieldName, String value) throws ReflectiveOperationException {
         Class<?> configClass = findClass("org.lwjgl.system.Configuration");
         if (configClass == null) {
             return;
         }
+        Object option;
         try {
-            Object option = configClass.getField(configFieldName).get(null);
-            if (option != null) {
-                configClass.getMethod("set", Object.class).invoke(option, libraryPath);
-            }
+            option = configClass.getField(configFieldName).get(null);
         } catch (NoSuchFieldException ignored) {
             // Older LWJGL versions (e.g. 3.3.x) won't have SDL_LIBRARY_NAME; System.setProperty suffices.
-        } catch (ReflectiveOperationException e) {
-            warn("Could not update LWJGL Configuration." + configFieldName + ": " + e.getMessage());
+            return;
+        }
+        if (option != null) {
+            configClass.getMethod("set", Object.class).invoke(option, value);
         }
     }
 
@@ -328,7 +366,8 @@ public final class MercuryBootstrap {
 
         String osArch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
         if (!"aarch64".equals(osArch) && !"arm64".equals(osArch)) {
-            log("Skipping on non-Apple-Silicon architecture (" + osArch + ").");
+            log("Java is running as " + osArch + "; Mercury is inactive. On an Apple Silicon Mac, switch this instance"
+                + " to an ARM64 (aarch64) Java. Intel Macs are not supported.");
             return false;
         }
 
@@ -426,26 +465,38 @@ public final class MercuryBootstrap {
     }
 
     private static Path stageLibraries(boolean useGlfw, boolean useSdl3, Path fallbackCacheDir) throws IOException {
+        Path fallback = fallbackCacheDir != null ? fallbackCacheDir : Path.of(".mercury-cache");
+        String userHome = System.getProperty("user.home");
+        if (isNonBlank(userHome)) {
+            try {
+                return stageLibrariesIn(Path.of(userHome, "Library", "Caches", "Mercury"), useGlfw, useSdl3);
+            } catch (IOException e) {
+                warn("Could not use the shared library cache (" + e + "); using " + fallback + " instead.");
+            }
+        }
+        return stageLibrariesIn(fallback, useGlfw, useSdl3);
+    }
+
+    private static Path stageLibrariesIn(Path cacheRoot, boolean useGlfw, boolean useSdl3) throws IOException {
         String fingerprint = readFingerprint();
-        Path cacheRoot = resolveCacheRoot(fallbackCacheDir);
         Path cacheDir = cacheRoot.resolve(fingerprint);
         Files.createDirectories(cacheDir);
 
-        extractResourceIfNeeded(RESOURCE_BASE + LIB_HOST, cacheDir.resolve(LIB_HOST));
-        extractResourceIfNeeded(RESOURCE_BASE + LIB_INTEROP, cacheDir.resolve(LIB_INTEROP));
+        extractResource(RESOURCE_BASE + LIB_HOST, cacheDir.resolve(LIB_HOST));
+        extractResource(RESOURCE_BASE + LIB_INTEROP, cacheDir.resolve(LIB_INTEROP));
         if (useGlfw) {
-            extractResourceIfNeeded(RESOURCE_BASE + LIB_GLFW_REAL, cacheDir.resolve(LIB_GLFW_REAL));
-            extractResourceIfNeeded(RESOURCE_BASE + LIB_GLFW, cacheDir.resolve(LIB_GLFW));
+            extractResource(RESOURCE_BASE + LIB_GLFW_REAL, cacheDir.resolve(LIB_GLFW_REAL));
+            extractResource(RESOURCE_BASE + LIB_GLFW, cacheDir.resolve(LIB_GLFW));
         }
         if (useSdl3) {
-            extractResourceIfNeeded(RESOURCE_BASE + LIB_SDL3_REAL, cacheDir.resolve(LIB_SDL3_REAL));
-            extractResourceIfNeeded(RESOURCE_BASE + LIB_SDL3, cacheDir.resolve(LIB_SDL3));
+            extractResource(RESOURCE_BASE + LIB_SDL3_REAL, cacheDir.resolve(LIB_SDL3_REAL));
+            extractResource(RESOURCE_BASE + LIB_SDL3, cacheDir.resolve(LIB_SDL3));
         }
 
         if (isNonBlank(System.getenv("WMGLHOST_CORE"))) {
             log("Using WMGLHOST_CORE override: " + System.getenv("WMGLHOST_CORE"));
         } else {
-            extractResourceIfNeeded(RESOURCE_BASE + LIB_CORE, cacheDir.resolve(LIB_CORE));
+            extractResource(RESOURCE_BASE + LIB_CORE, cacheDir.resolve(LIB_CORE));
         }
 
         try {
@@ -458,11 +509,11 @@ public final class MercuryBootstrap {
     }
 
     private static void pruneOldCacheDirs(Path cacheRoot, String activeDirName) {
-        Instant cutoff = Instant.now().minusSeconds(PRUNE_GRACE_SECONDS);
+        Instant cutoff = Instant.now().minus(PRUNE_GRACE);
         List<Path> candidates;
         try (Stream<Path> entries = Files.list(cacheRoot)) {
             candidates = entries.collect(Collectors.toList());
-        } catch (IOException e) {
+        } catch (IOException | UncheckedIOException e) {
             return;
         }
 
@@ -482,8 +533,8 @@ public final class MercuryBootstrap {
                 }
                 deleteRecursively(entry);
                 pruned++;
-            } catch (IOException ignored) {
-                // Best-effort cleanup; never fail startup.
+            } catch (IOException | UncheckedIOException ignored) {
+                // Best-effort cleanup; never fail startup. Files.walk reports errors as UncheckedIOException.
             }
         }
         if (pruned > 0) {
@@ -543,25 +594,24 @@ public final class MercuryBootstrap {
         if (os.contains("mac") && !home.isEmpty()) {
             return Path.of(home, "Library", "Caches", "Mercury", "meta");
         }
-        return Path.of(System.getProperty("java.io.tmpdir", "."), "mercury-meta");
-    }
-
-    private static Path resolveCacheRoot(Path fallbackCacheDir) {
-        String userHome = System.getProperty("user.home");
-        if (isNonBlank(userHome)) {
-            Path homeCache = Path.of(userHome, "Library", "Caches", "Mercury");
-            try {
-                Files.createDirectories(homeCache);
-                return homeCache;
-            } catch (IOException ignored) {
-                // Fall back below.
-            }
+        // The loader runs this JAR, so keep it out of the temp directory, which users share on Linux.
+        String xdgCache = System.getenv("XDG_CACHE_HOME");
+        if (os.contains("linux") && isNonBlank(xdgCache) && Path.of(xdgCache).isAbsolute()) {
+            return Path.of(xdgCache, "mercury", "meta");
         }
-        return fallbackCacheDir != null ? fallbackCacheDir : Path.of(".mercury-cache");
+        if (!home.isEmpty()) {
+            return Path.of(home, ".cache", "mercury", "meta");
+        }
+        return Path.of(".mercury-cache", "meta");
     }
 
     private static String readFingerprint() {
-        try (InputStream in = openResource(FINGERPRINT_RESOURCE)) {
+        String fingerprint = readResourceLine(FINGERPRINT_RESOURCE);
+        return fingerprint != null ? fingerprint : "dev";
+    }
+
+    private static String readResourceLine(String resourcePath) {
+        try (InputStream in = openResource(resourcePath)) {
             if (in != null) {
                 try (BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
                     String line = reader.readLine();
@@ -572,21 +622,23 @@ public final class MercuryBootstrap {
             }
         } catch (IOException ignored) {
         }
-        return "dev";
+        return null;
     }
 
-    private static void extractResourceIfNeeded(String resourcePath, Path destination) throws IOException {
-        if (Files.isRegularFile(destination) && Files.size(destination) > 0) {
-            return;
-        }
-
+    private static void extractResource(String resourcePath, Path destination) throws IOException {
         try (InputStream in = openResource(resourcePath)) {
             if (in == null) {
                 throw new IOException("Missing bundled native resource: " + resourcePath);
             }
+            // Compare contents: a damaged core library would otherwise abort the game on every launch.
+            byte[] bytes = in.readAllBytes();
+            if (Files.isRegularFile(destination) && Files.size(destination) == bytes.length
+                && Arrays.equals(Files.readAllBytes(destination), bytes)) {
+                return;
+            }
             Path tmp = destination.resolveSibling(destination.getFileName() + "." + ProcessHandle.current().pid() + ".tmp");
             try {
-                Files.copy(in, tmp, StandardCopyOption.REPLACE_EXISTING);
+                Files.write(tmp, bytes);
                 setExecutable(tmp);
                 try {
                     Files.move(tmp, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);

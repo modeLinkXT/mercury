@@ -44,6 +44,12 @@ If F3 still shows `4.1 Metal`, search `logs/latest.log` for `[Mercury]`:
 | `Existing LWJGL library override detected`              | Remove any `-Dorg.lwjgl.*.libname` flags or conflicting renderer mods.                             |
 | `Minecraft will render with Vulkan`                     | On 26.2+, set **Graphics API** to **Prefer OpenGL** and restart (Vulkan is the default from 26.4). |
 | `Forge's early window already initialized Apple OpenGL` | Update Forge to 47.4.12+, or set `earlyWindowControl = false` in `config/fml.toml`.                |
+| `Java is running as x86_64`                             | Switch the instance to an ARM64 (aarch64) Java. An Intel Java runs through Rosetta.                |
+| `Could not use the shared library cache`                | Mercury still works. To fix it, delete `~/Library/Caches/Mercury` or make it writable.             |
+
+If memory use climbs sharply from the second launch on, or the game crashes while saving its pipeline cache, set `WINEMETALGL_PIPELINE_CACHE=0` ([WineMetalGL#183](https://github.com/metalsharp/WineMetalGL/issues/183)). Pipelines then compile again on every launch, so expect more stutter at first.
+
+To remove Mercury completely, delete its `.jar`, then `~/Library/Caches/Mercury` and, if nothing else uses WineMetalGL, `~/Library/Caches/WineMetalGL`.
 
 Still stuck? [Open an issue](https://github.com/pparanoiidd/mercury/issues) with your `logs/latest.log`, the newest log in `~/Library/Logs/WineMetalGL/` (if any), your macOS version and your launcher.
 

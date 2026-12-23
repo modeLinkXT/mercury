@@ -227,6 +227,7 @@ done
 FINGERPRINT=$( (cd "$NATIVES_DIR" && shasum -a 256 $REQUIRED_LIBS) | shasum -a 256 | awk '{print substr($1, 1, 16)}' )
 printf '%s\n' "$FINGERPRINT" > "$NATIVES_DIR/fingerprint.txt"
 echo "==> Native bundle fingerprint: $FINGERPRINT"
+printf '%s\n' "$FINAL_VERSION" > "$NATIVES_DIR/version.txt"
 
 # Include LGPL-3.0-or-later and third-party license notices.
 if [ -f "$SCRIPT_DIR/LICENSE" ]; then
